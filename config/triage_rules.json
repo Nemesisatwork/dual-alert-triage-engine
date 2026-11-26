@@ -1,0 +1,30 @@
+{
+  "thresholds": {
+    "true_positive_min_score": 70,
+    "suspicious_min_score": 35
+  },
+  "sla_minutes": {
+    "High": 15,
+    "Medium": 60,
+    "Low": 240
+  },
+  "weights": {
+    "malicious_ioc": 45,
+    "suspicious_process_chain": 30,
+    "encoded_command": 20,
+    "critical_asset": 20,
+    "off_hours_execution": 10,
+    "known_benign_allowlist": -60
+  },
+  "suspicious_parent_child_pairs": [
+    ["winword.exe", "powershell.exe"],
+    ["winword.exe", "cmd.exe"],
+    ["excel.exe", "powershell.exe"],
+    ["outlook.exe", "mshta.exe"],
+    ["w3wp.exe", "cmd.exe"]
+  ],
+  "benign_command_allowlist": [
+    "Get-Service -Name Sense",
+    "verify_onboarding.ps1"
+  ]
+}

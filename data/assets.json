@@ -1,0 +1,17 @@
+{
+  "wks-fin-042.lab.local": {
+    "criticality": "high",
+    "owner_team": "Finance Operations",
+    "os": "Windows 11 Enterprise"
+  },
+  "dc-core-01.lab.local": {
+    "criticality": "critical",
+    "owner_team": "Identity Infrastructure",
+    "os": "Windows Server 2022"
+  },
+  "wks-eng-011.lab.local": {
+    "criticality": "standard",
+    "owner_team": "Platform Engineering",
+    "os": "Windows 11 Enterprise"
+  }
+}

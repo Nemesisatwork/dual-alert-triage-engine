@@ -1,0 +1,39 @@
+[
+  {
+    "alert_id": "ALT-1001",
+    "verdict": "True Positive",
+    "severity": "High",
+    "confidence": 0.94,
+    "mitre_techniques": ["T1059.001", "T1027"],
+    "root_cause_summary": "Office macro execution chain (winword.exe -> encoded powershell.exe) communicating with malicious C2 indicator 198.51.100.74 on high-criticality finance workstation.",
+    "recommended_actions": [
+      "Isolate host wks-fin-042.lab.local via Defender XDR.",
+      "Revoke active sessions for account j.doe and inspect Outlook attachment origin.",
+      "Block outbound indicator 198.51.100.74 at perimeter firewall/proxy."
+    ]
+  },
+  {
+    "alert_id": "ALT-1002",
+    "verdict": "Benign Positive",
+    "severity": "Low",
+    "confidence": 0.95,
+    "mitre_techniques": ["T1059.001"],
+    "root_cause_summary": "Authorized SecOps onboarding health verification script executed by service account svc_secops with internal CMDB IP 10.20.4.15.",
+    "recommended_actions": [
+      "Close alert as Benign Positive (authorized operational tooling).",
+      "Confirm scheduled task hash matches approved onboarding baseline."
+    ]
+  },
+  {
+    "alert_id": "ALT-1003",
+    "verdict": "Suspicious - Investigate",
+    "severity": "Medium",
+    "confidence": 0.78,
+    "mitre_techniques": ["T1105"],
+    "root_cause_summary": "Critical domain controller initiated off-hours curl transfer toward suspicious VPS exit node 203.0.113.19.",
+    "recommended_actions": [
+      "Validate change ticket for adm_backup activity on dc-core-01.lab.local.",
+      "Inspect process tree and downloaded artifacts under working directory."
+    ]
+  }
+]
