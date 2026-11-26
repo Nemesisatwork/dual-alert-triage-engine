@@ -1,6 +1,6 @@
 # Dual AI (MCP) + Deterministic Python Alert Triage Engine
 
-Two parallel triage engines operating on the exact same normalized security alert stream—combining a zero-dependency **deterministic Python scoring engine** with a **local Model Context Protocol (MCP) server** for Claude-assisted root-cause analysis and automated drift evaluation.
+Two parallel triage engines operating on the exact same normalized security alert stream—combining a zero-dependency **deterministic Python scoring engine** with a **local Model Context Protocol (MCP) server** for tiered Claude root-cause analysis, double read-only guardrails, and automated drift evaluation.
 
 ---
 
@@ -8,22 +8,23 @@ Two parallel triage engines operating on the exact same normalized security aler
 
 ```mermaid
 flowchart TD
-    A["Normalized SIEM/XDR Alert Stream"] --> B["Deterministic Python Engine"]
+    A["Normalized SIEM/XDR Alert Stream / Queue"] --> B["Deterministic Python Engine"]
     A --> C["Local MCP Server (stdio JSON-RPC)"]
-    C --> D["IOC / Asset / MITRE Enrichment"]
-    D --> E["Claude Root-Cause Analysis Adapter"]
-    B --> F["Drift & Parity Comparator"]
-    E --> F
-    F --> G["Triage Verdict + SLA + Containment Playbook"]
+    C --> D["Tier 1 Entity Extraction + Defanging + Untrusted-Text Guard"]
+    D --> E["Tier 2 Cross-Source Hunting (Read-Only KQL / IOC / MITRE)"]
+    E --> F["Thread-Aware Teams Adaptive Card (Single Reply Write)"]
+    B --> G["Drift & Parity Comparator"]
+    E --> G
 ```
 
 ---
 
-## Why Dual Engines?
+## Key Design Principles
 
-- **Zero LLM Lock-In & Zero Cost Baseline:** The deterministic Python engine classifies alerts with explicit rule weights (`config/triage_rules.json`), producing repeatable verdicts and signal traces even without external API access.
-- **Structured AI Context via MCP:** `SocMcpServer` exposes `get_alert_context`, `lookup_ioc_reputation`, `get_mitre_playbook`, and `run_deterministic_baseline` over stdio JSON-RPC 2.0.
-- **Drift Testing:** `comparator.py` continuously checks verdict, severity, and MITRE ATT&CK parity between the deterministic baseline and LLM outputs.
+- **Zero LLM Lock-In & Zero Cost Baseline:** The deterministic Python engine classifies alerts with explicit rule weights (`config/triage_rules.json`), producing repeatable verdicts and signal traces without external API dependencies.
+- **Double Read-Only MCP Enforcement:** `SocMcpServer` exposes queue polling (`wait_for_next_incident`, `abandon_incident`), read-only investigation (`get_incident_details`, `run_kql`, `lookup_ioc_reputation`, `get_mitre_playbook`), and a single write-once thread reply (`post_analysis_to_thread`), paired with read-only Entra/Azure RBAC documented in [SECURITY_AND_RBAC.md](docs/SECURITY_AND_RBAC.md).
+- **Tier 1 → Tier 2 Guardrails:** `guardrails.py` and `tiered_pipeline.py` defang public URLs/IPs (preserving internal RFC1918 IPs and hashes), sanitize prompt-injection strings inside untrusted alert fields, and prevent duplicate thread posts.
+- **Drift Testing:** `comparator.py` compares verdict, severity, and MITRE ATT&CK parity between the deterministic baseline and LLM outputs.
 
 ---
 
@@ -36,6 +37,7 @@ flowchart TD
 ├── data/
 │   ├── assets.json                       # Synthetic asset criticality inventory
 │   └── threat_intel.json                 # Synthetic IOC reputation lookup store
+├── docs/SECURITY_AND_RBAC.md             # Double read-only RBAC and prompt-injection guardrails
 ├── samples/
 │   ├── sample_alerts.json                # Normalized multi-SIEM/XDR alert fixtures
 │   └── sample_llm_responses.json         # Offline replay fixtures for drift testing
@@ -44,10 +46,12 @@ flowchart TD
 │   ├── comparator.py                     # Verdict/severity/MITRE drift evaluator
 │   ├── deterministic.py                  # Rule- and score-based Python triage engine
 │   ├── enrichment.py                     # Shared IOC, asset, and MITRE enrichment store
+│   ├── guardrails.py                     # Public IOC defanging and untrusted-text sanitization
 │   ├── llm_triage.py                     # MCP-backed Claude adapter (live API + replay mode)
 │   ├── mcp_server.py                     # Local stdio JSON-RPC 2.0 MCP server
-│   └── models.py                         # Shared NormalizedAlert and TriageResult dataclasses
-└── tests/test_triage_engine.py           # Unit tests for both engines, MCP server, and drift
+│   ├── models.py                         # Shared NormalizedAlert and TriageResult dataclasses
+│   └── tiered_pipeline.py                # Tier 1 handoff and sanitized Teams card builder
+└── tests/test_triage_engine.py           # Unit tests for engines, guardrails, MCP server, and drift
 ```
 
 ---
@@ -62,11 +66,7 @@ flowchart TD
    ```bash
    python -m src.triage_engine.cli --mode dual
    ```
-3. **Run deterministic-only mode:**
-   ```bash
-   python -m src.triage_engine.cli --mode deterministic
-   ```
-4. **Start the local MCP server over stdio:**
+3. **Start the local MCP server over stdio:**
    ```bash
    python -m src.triage_engine.mcp_server
    ```

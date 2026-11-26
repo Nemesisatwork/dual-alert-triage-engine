@@ -1,4 +1,4 @@
-"""Minimal stdio JSON-RPC 2.0 MCP server exposing SOC triage tools."""
+"""Local stdio JSON-RPC 2.0 MCP server exposing read-only SOC triage and thread-reply tools."""
 
 from __future__ import annotations
 
@@ -9,13 +9,14 @@ from typing import Any
 
 from .deterministic import DeterministicTriageEngine
 from .enrichment import EnrichmentStore
+from .guardrails import defang_text, sanitize_untrusted_text
 from .models import NormalizedAlert
 
 DEFAULT_ALERTS_PATH = Path(__file__).resolve().parent.parent.parent / "samples" / "sample_alerts.json"
 
 
 class SocMcpServer:
-    """Local Model Context Protocol server for alert context, IOC, MITRE, and baseline tools."""
+    """Local Model Context Protocol server for Sentinel/XDR triage and deterministic baselines."""
 
     PROTOCOL_VERSION = "2024-11-05"
 
@@ -30,9 +31,66 @@ class SocMcpServer:
         self.alerts: dict[str, NormalizedAlert] = {
             item["alert_id"]: NormalizedAlert.from_dict(item) for item in raw_alerts
         }
+        self._queue: list[str] = list(self.alerts.keys())
+        self._in_flight: set[str] = set()
+        self._processed: set[str] = set()
+        self._posted_threads: list[dict[str, str]] = []
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [
+            {
+                "name": "wait_for_next_incident",
+                "description": "Receive the next queued incident ID or return idle status.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"max_wait_seconds": {"type": "integer"}},
+                },
+            },
+            {
+                "name": "get_incident_details",
+                "description": "Fetch normalized incident/alert details, asset context, and untrusted-text safety flags.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"incident_id": {"type": "string"}},
+                    "required": ["incident_id"],
+                },
+            },
+            {
+                "name": "run_kql",
+                "description": "Run a read-only query against local normalized telemetry tables.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "timespan_hours": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "post_analysis_to_thread",
+                "description": "Post a sanitized, defanged analysis summary to the incident Teams thread (write-once per incident).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "incident_id": {"type": "string"},
+                        "analysis_markdown": {"type": "string"},
+                    },
+                    "required": ["incident_id", "analysis_markdown"],
+                },
+            },
+            {
+                "name": "abandon_incident",
+                "description": "Release an in-flight incident lock back onto the queue for redelivery.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "incident_id": {"type": "string"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["incident_id"],
+                },
+            },
             {
                 "name": "get_alert_context",
                 "description": "Retrieve normalized alert telemetry and asset metadata by alert_id.",
@@ -74,6 +132,60 @@ class SocMcpServer:
         ]
 
     def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if name == "wait_for_next_incident":
+            if not self._queue:
+                return {"status": "idle"}
+            next_id = self._queue.pop(0)
+            self._in_flight.add(next_id)
+            return {"status": "received", "incident_id": next_id}
+
+        if name == "get_incident_details":
+            incident_id = str(arguments.get("incident_id", ""))
+            alert = self.alerts.get(incident_id)
+            if alert is None:
+                return {"error": f"Unknown incident_id: {incident_id}"}
+            clean_cmd, flagged = sanitize_untrusted_text(alert.command_line)
+            return {
+                "incident_id": incident_id,
+                "alert": {**alert.__dict__, "command_line": clean_cmd},
+                "asset": self.enrichment.lookup_asset(alert.host),
+                "prompt_injection_flagged": flagged,
+            }
+
+        if name == "run_kql":
+            query = str(arguments.get("query", "")).strip()
+            lowered = query.lower()
+            for forbidden in ("drop ", "delete ", "alter ", ".set ", ".append "):
+                if forbidden in lowered:
+                    return {"error": "Write or administrative commands are blocked in read-only KQL mode."}
+            matching = [
+                a.__dict__
+                for a in self.alerts.values()
+                if a.host.lower() in lowered or a.account.lower() in lowered or a.remote_ip in lowered or "*" in lowered or "take" in lowered
+            ]
+            return {"row_count": len(matching), "rows": matching}
+
+        if name == "post_analysis_to_thread":
+            incident_id = str(arguments.get("incident_id", ""))
+            if incident_id in self._processed:
+                return {"error": f"Duplicate write prevented: {incident_id} was already processed."}
+            markdown = str(arguments.get("analysis_markdown", ""))
+            sanitized, _ = sanitize_untrusted_text(markdown)
+            defanged = defang_text(sanitized)
+            self._in_flight.discard(incident_id)
+            self._processed.add(incident_id)
+            record = {"incident_id": incident_id, "posted_markdown": defanged}
+            self._posted_threads.append(record)
+            return {"status": "posted", **record}
+
+        if name == "abandon_incident":
+            incident_id = str(arguments.get("incident_id", ""))
+            reason = str(arguments.get("reason", "unspecified"))
+            if incident_id in self._in_flight:
+                self._in_flight.remove(incident_id)
+                self._queue.append(incident_id)
+            return {"status": "abandoned", "incident_id": incident_id, "reason": reason}
+
         if name == "get_alert_context":
             alert_id = str(arguments.get("alert_id", ""))
             alert = self.alerts.get(alert_id)
@@ -114,7 +226,7 @@ class SocMcpServer:
             result = {
                 "protocolVersion": self.PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "soc-mcp-triage-server", "version": "1.0.0"},
+                "serverInfo": {"name": "soc-mcp-triage-server", "version": "1.1.0"},
             }
             return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
