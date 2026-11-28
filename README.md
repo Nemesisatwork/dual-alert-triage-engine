@@ -71,3 +71,9 @@ flowchart TD
    python -m src.triage_engine.mcp_server
    ```
    *(Set `ANTHROPIC_API_KEY` and pass `--live-claude` to route live MCP bundles to Claude.)*
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
