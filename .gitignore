@@ -5,3 +5,5 @@ __pycache__/
 .env
 *.log
 reports/
+.triage_state.json
+.triage_state.tmp

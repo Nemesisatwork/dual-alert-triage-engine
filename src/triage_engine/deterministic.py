@@ -32,9 +32,11 @@ class DeterministicTriageEngine:
         if not timestamp_utc:
             return False
         try:
-            dt = datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00")).astimezone(timezone.utc)
+            dt = datetime.fromisoformat(timestamp_utc.replace("Z", "+00:00"))
         except ValueError:
             return False
+        # No zone means UTC, not the server's local time.
+        dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
         return dt.hour < 6 or dt.hour >= 22
 
     def triage(self, alert: NormalizedAlert) -> TriageResult:
@@ -65,6 +67,9 @@ class DeterministicTriageEngine:
             score += weights["encoded_command"]
             signals.append("encoded_powershell_flag")
 
+        # Attacker text can contain an allowlisted phrase, so the discount never applies to hostile alerts.
+        hostile = bool(signals)
+
         asset = self.enrichment.lookup_asset(alert.host)
         if asset.get("criticality") in {"high", "critical"}:
             score += weights["critical_asset"]
@@ -75,7 +80,7 @@ class DeterministicTriageEngine:
             signals.append("off_hours_utc")
 
         cmd_lower = alert.command_line.lower()
-        for allow_entry in self.rules["benign_command_allowlist"]:
+        for allow_entry in ([] if hostile else self.rules["benign_command_allowlist"]):
             if allow_entry.lower() in cmd_lower:
                 score += weights["known_benign_allowlist"]
                 signals.append(f"allowlisted_command({allow_entry})")

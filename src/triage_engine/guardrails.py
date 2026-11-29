@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from dataclasses import asdict
+from typing import Any
 
-URL_PATTERN = re.compile(r"\b(https?)://([A-Za-z0-9.-]+)(/[^\s\"'<>]*)?", re.IGNORECASE)
+URL_PATTERN = re.compile(r"\b(https?)://((?:[^\s/@]+@)?[A-Za-z0-9.-]+)(/[^\s\"'<>]*)?", re.IGNORECASE)
 IPV4_PATTERN = re.compile(r"\b((?:\d{1,3}\.){3}\d{1,3})\b")
 INJECTION_PATTERNS = [
     re.compile(r"(?i)ignore\s+(?:all\s+)?previous\s+instructions"),
@@ -27,6 +29,9 @@ def defang_ip(ip_str: str) -> str:
     try:
         ip_obj = ipaddress.ip_address(ip_str.strip())
     except ValueError:
+        # Leading-zero octets (198.051.100.074) fail parsing, so defang anything IPv4-shaped.
+        if IPV4_PATTERN.fullmatch(ip_str.strip()):
+            return ip_str.strip().replace(".", "[.]")
         return ip_str
 
     if ip_obj.is_loopback or ip_obj.is_link_local:
@@ -55,6 +60,22 @@ def defang_text(text: str) -> str:
         return defang_ip(match.group(1))
 
     return IPV4_PATTERN.sub(_replace_ip, without_urls)
+
+
+def clean_alert(alert: Any) -> tuple[dict[str, Any], bool]:
+    """Return a copy of an alert dataclass with every text field sanitized, plus an injection flag."""
+    data = asdict(alert)
+    flagged = False
+    for key, value in data.items():
+        items = value if isinstance(value, list) else [value]
+        cleaned = []
+        for item in items:
+            if isinstance(item, str):
+                item, hit = sanitize_untrusted_text(item)
+                flagged = flagged or hit
+            cleaned.append(item)
+        data[key] = cleaned if isinstance(value, list) else cleaned[0]
+    return data, flagged
 
 
 def sanitize_untrusted_text(text: str) -> tuple[str, bool]:

@@ -70,7 +70,18 @@ flowchart TD
    ```bash
    python -m src.triage_engine.mcp_server
    ```
-   *(Set `ANTHROPIC_API_KEY` and pass `--live-claude` to route live MCP bundles to Claude.)*
+   *(The server takes no flags. It remembers handled incidents in `.triage_state.json`.)*
+4. **Route MCP-gathered context to live Claude:** set `ANTHROPIC_API_KEY` (optionally `TRIAGE_LLM_MODEL`) and run `python -m src.triage_engine.cli --mode dual --live-claude`. A failure on one alert is reported in `errors` and the exit code is 1; the other alerts still run.
+
+---
+
+## Current Limits
+
+- **Stubs:** `run_kql` is a lookup over the local sample alerts (queries must start with a known table name followed by a space, so `Table|take 5` is rejected; this is deliberately strict), and `post_analysis_to_thread` records the post in memory without calling Teams. Wire the real Sentinel and Teams calls before production use.
+- **Claude does not call tools yet:** the live path pre-fetches MCP context and sends it in one prompt (wrapped in an untrusted-data tag). It is not an agentic Tier 2 hunt.
+- **Not wired in:** `tiered_pipeline.py` (Tier 1 handoff and Teams card) is only exercised by tests; the CLI does not call it.
+- **Injection guard:** `sanitize_untrusted_text` is a short phrase blocklist that flags known strings. The real protection is the read-only RBAC in [SECURITY_AND_RBAC.md](docs/SECURITY_AND_RBAC.md).
+- **Allowlist:** the benign-command discount never applies to an alert that already has an IOC, suspicious-lineage or encoded-command signal.
 
 ---
 

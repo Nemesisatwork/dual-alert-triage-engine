@@ -72,9 +72,11 @@ def build_tiered_teams_card(
     color = FIVE_TIER_SEVERITY_COLORS.get(five_tier_severity, "Default")
 
     correlation_lines = [
-        f"- {defang_text(c['indicator'])}: {c['sources']} -> {c['outcome']}"
+        f"- {defang_text(c.get('indicator', 'unknown'))}: "
+        f"{defang_text(c.get('sources', 'unknown'))} -> {defang_text(c.get('outcome', 'unknown'))}"
         for c in cross_source_correlations
     ] or ["- Single-source telemetry only."]
+    actions_text = "\n".join(f"- {defang_text(a)}" for a in recommended_actions)
 
     card_body: list[dict[str, Any]] = [
         {
@@ -83,14 +85,17 @@ def build_tiered_teams_card(
             "weight": "Bolder",
             "color": color,
             "wrap": True,
-            "text": f"[{five_tier_severity}] {handoff.alert_id}: {verdict}",
+            "text": defang_text(f"[{five_tier_severity}] {handoff.alert_id}: {verdict}"),
         },
         {
             "type": "FactSet",
             "facts": [
-                {"title": "Host / Criticality", "value": f"{handoff.host} ({asset.get('criticality', 'standard')})"},
-                {"title": "Account", "value": handoff.account or "None"},
-                {"title": "Lineage", "value": handoff.process_lineage},
+                {
+                    "title": "Host / Criticality",
+                    "value": defang_text(f"{handoff.host} ({asset.get('criticality', 'standard')})"),
+                },
+                {"title": "Account", "value": defang_text(handoff.account) or "None"},
+                {"title": "Lineage", "value": defang_text(handoff.process_lineage)},
                 {"title": "Remote IP (Defanged)", "value": handoff.defanged_remote_ip},
                 {"title": "Tables Checked", "value": ", ".join(handoff.recommended_tables)},
                 {"title": "Injection Guard", "value": "Flagged & Neutralized" if handoff.prompt_injection_flagged else "Clean"},
@@ -104,7 +109,7 @@ def build_tiered_teams_card(
         {
             "type": "TextBlock",
             "wrap": True,
-            "text": "Recommended Analyst Actions (Human-in-the-Loop):\n" + "\n".join(f"- {a}" for a in recommended_actions),
+            "text": "Recommended Analyst Actions (Human-in-the-Loop):\n" + actions_text,
         },
     ]
 
