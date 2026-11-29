@@ -38,7 +38,7 @@ class NormalizedAlert:
             command_line=str(payload.get("command_line", "")),
             remote_ip=str(payload.get("remote_ip", "")),
             file_sha256=str(payload.get("file_sha256", "")),
-            mitre_techniques=[str(t) for t in payload.get("mitre_techniques", [])],
+            mitre_techniques=[str(t) for t in payload.get("mitre_techniques") or []],
             raw_severity=str(payload.get("raw_severity", "Medium")),
         )
 

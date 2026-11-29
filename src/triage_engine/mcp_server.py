@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from .deterministic import DeterministicTriageEngine
 from .enrichment import EnrichmentStore
-from .guardrails import defang_text, sanitize_untrusted_text
+from .guardrails import clean_alert, defang_text, sanitize_untrusted_text
 from .models import NormalizedAlert
 
-DEFAULT_ALERTS_PATH = Path(__file__).resolve().parent.parent.parent / "samples" / "sample_alerts.json"
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+DEFAULT_ALERTS_PATH = ROOT_DIR / "samples" / "sample_alerts.json"
+DEFAULT_STATE_PATH = ROOT_DIR / ".triage_state.json"
+KQL_TABLES = {
+    "deviceprocessevents", "devicenetworkevents", "signinlogs", "auditlogs",
+    "identitylogonevents", "commonsecuritylog", "securityalert", "securityincident",
+}
+KQL_DOT_COMMAND = re.compile(r"(^|[\s|;(])\.[a-z]")
+KQL_TAKE = re.compile(r"\btake\b")
 
 
 class SocMcpServer:
@@ -24,17 +34,46 @@ class SocMcpServer:
         self,
         alerts_path: Path | None = None,
         enrichment: EnrichmentStore | None = None,
+        state_path: Path | None = None,
     ) -> None:
         self.enrichment = enrichment or EnrichmentStore()
         self.deterministic = DeterministicTriageEngine(enrichment=self.enrichment)
         raw_alerts = json.loads((alerts_path or DEFAULT_ALERTS_PATH).read_text(encoding="utf-8"))
-        self.alerts: dict[str, NormalizedAlert] = {
-            item["alert_id"]: NormalizedAlert.from_dict(item) for item in raw_alerts
-        }
-        self._queue: list[str] = list(self.alerts.keys())
+        self.alerts: dict[str, NormalizedAlert] = {}
+        for item in raw_alerts:
+            try:
+                alert = NormalizedAlert.from_dict(item)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                # One malformed record must not stop the server, but it must not vanish silently either.
+                print(f"soc-mcp: skipped malformed alert ({type(exc).__name__}: {exc})", file=sys.stderr)
+                continue
+            if alert.alert_id in self.alerts:
+                print(f"soc-mcp: duplicate alert_id {alert.alert_id} ignored (first one kept)", file=sys.stderr)
+                continue
+            self.alerts[alert.alert_id] = alert
+        # Processed IDs survive restarts only when a state file is given.
+        self._state_path = state_path
+        self._processed: set[str] = self._load_processed()
+        self._queue: list[str] = [i for i in self.alerts if i not in self._processed]
         self._in_flight: set[str] = set()
-        self._processed: set[str] = set()
+        # shortcut: Teams is not called yet, posts are only recorded here; wire the real send before production.
         self._posted_threads: list[dict[str, str]] = []
+
+    def _load_processed(self) -> set[str]:
+        if self._state_path is None or not self._state_path.exists():
+            return set()
+        try:
+            return {str(i) for i in json.loads(self._state_path.read_text(encoding="utf-8"))}
+        except (ValueError, OSError, TypeError) as exc:
+            print(f"soc-mcp: state file unreadable, duplicate posts possible ({exc})", file=sys.stderr)
+            return set()
+
+    def _save_processed(self) -> None:
+        if self._state_path is not None:
+            self._processed |= self._load_processed()  # keep IDs another process wrote meanwhile
+            tmp = self._state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(self._processed)), encoding="utf-8")
+            os.replace(tmp, self._state_path)  # atomic: a crash never leaves a half-written file
 
     def list_tools(self) -> list[dict[str, Any]]:
         return [
@@ -57,7 +96,7 @@ class SocMcpServer:
             },
             {
                 "name": "run_kql",
-                "description": "Run a read-only query against local normalized telemetry tables.",
+                "description": "Stub: read-only lookup over local normalized alerts. Query must start with a known table name.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -144,10 +183,10 @@ class SocMcpServer:
             alert = self.alerts.get(incident_id)
             if alert is None:
                 return {"error": f"Unknown incident_id: {incident_id}"}
-            clean_cmd, flagged = sanitize_untrusted_text(alert.command_line)
+            cleaned, flagged = clean_alert(alert)
             return {
                 "incident_id": incident_id,
-                "alert": {**alert.__dict__, "command_line": clean_cmd},
+                "alert": cleaned,
                 "asset": self.enrichment.lookup_asset(alert.host),
                 "prompt_injection_flagged": flagged,
             }
@@ -155,25 +194,38 @@ class SocMcpServer:
         if name == "run_kql":
             query = str(arguments.get("query", "")).strip()
             lowered = query.lower()
-            for forbidden in ("drop ", "delete ", "alter ", ".set ", ".append "):
-                if forbidden in lowered:
-                    return {"error": "Write or administrative commands are blocked in read-only KQL mode."}
+            first_word = lowered.split(maxsplit=1)[0] if lowered else ""
+            if first_word not in KQL_TABLES or ";" in lowered or KQL_DOT_COMMAND.search(lowered):
+                return {"error": "Only read queries that start with a known table name are allowed."}
             matching = [
-                a.__dict__
+                clean_alert(a)[0]
                 for a in self.alerts.values()
-                if a.host.lower() in lowered or a.account.lower() in lowered or a.remote_ip in lowered or "*" in lowered or "take" in lowered
+                if (a.host and a.host.lower() in lowered)
+                or (a.account and a.account.lower() in lowered)
+                or (a.remote_ip and a.remote_ip in lowered)
+                or KQL_TAKE.search(lowered)
             ]
             return {"row_count": len(matching), "rows": matching}
 
         if name == "post_analysis_to_thread":
             incident_id = str(arguments.get("incident_id", ""))
+            # shortcut: re-reading the shared file narrows but does not close the race between two
+            # processes posting at the same instant; use a file lock or a database if that matters.
+            self._processed |= self._load_processed()
             if incident_id in self._processed:
                 return {"error": f"Duplicate write prevented: {incident_id} was already processed."}
+            if incident_id not in self._in_flight:
+                return {"error": f"{incident_id} is not in flight; receive it with wait_for_next_incident first."}
             markdown = str(arguments.get("analysis_markdown", ""))
             sanitized, _ = sanitize_untrusted_text(markdown)
             defanged = defang_text(sanitized)
-            self._in_flight.discard(incident_id)
             self._processed.add(incident_id)
+            try:
+                self._save_processed()
+            except OSError as exc:
+                self._processed.discard(incident_id)  # stay consistent: still in flight, nothing posted
+                return {"error": f"Could not persist state, post not recorded: {exc}"}
+            self._in_flight.discard(incident_id)
             record = {"incident_id": incident_id, "posted_markdown": defanged}
             self._posted_threads.append(record)
             return {"status": "posted", **record}
@@ -192,7 +244,7 @@ class SocMcpServer:
             if alert is None:
                 return {"error": f"Unknown alert_id: {alert_id}"}
             return {
-                "alert": alert.__dict__,
+                "alert": clean_alert(alert)[0],
                 "asset": self.enrichment.lookup_asset(alert.host),
             }
 
@@ -210,17 +262,21 @@ class SocMcpServer:
             alert = self.alerts.get(alert_id)
             if alert is None:
                 return {"error": f"Unknown alert_id: {alert_id}"}
-            return self.deterministic.triage(alert).to_dict()
+            # Actions echo host/account, so triage a cleaned copy before it reaches the MCP client.
+            return self.deterministic.triage(NormalizedAlert(**clean_alert(alert)[0])).to_dict()
 
         raise ValueError(f"Unsupported tool: {name}")
 
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any] | None:
-        req_id = request.get("id")
+        if not isinstance(request, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
+        if "id" not in request:
+            return None  # notifications never get a reply
+        req_id = request["id"]
         method = request.get("method")
-        params = request.get("params") or {}
-
-        if method == "notifications/initialized":
-            return None
+        params = request.get("params")
+        if not isinstance(params, dict):
+            params = {}
 
         if method == "initialize":
             result = {
@@ -261,13 +317,15 @@ class SocMcpServer:
 
 
 def serve_stdio() -> None:
-    server = SocMcpServer()
+    server = SocMcpServer(state_path=DEFAULT_STATE_PATH)
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
-        req = json.loads(line)
-        resp = server.handle_request(req)
+        try:
+            resp = server.handle_request(json.loads(line))
+        except json.JSONDecodeError:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if resp is not None:
             sys.stdout.write(json.dumps(resp) + "\n")
             sys.stdout.flush()

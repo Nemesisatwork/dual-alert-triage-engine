@@ -18,6 +18,6 @@ Do **not** grant `Microsoft Sentinel Responder` or `Microsoft Sentinel Contribut
 
 ## 2. Untrusted Incident Text & IOC Defanging
 
-- **Prompt-Injection Defense:** Alert command lines and log fields are untrusted attacker-controlled strings. `guardrails.sanitize_untrusted_text()` neutralizes embedded instruction patterns before formatting or display.
+- **Prompt-Injection Defense:** Alert command lines and log fields are untrusted attacker-controlled strings. `guardrails.sanitize_untrusted_text()` flags and redacts a short list of known instruction phrases; it is a tripwire, not a complete defence. All alert text is cleaned before any MCP tool returns it or Claude sees it, and the live prompt marks it as untrusted data. The read-only RBAC above is the real protection.
 - **Display Defanging:** Public IPv4 addresses and HTTP/HTTPS URLs are automatically defanged (`203[.]0[.]113[.]19`, `hxxps://...`), while internal RFC1918 addresses and SHA256 hashes remain intact for analyst pivoting.
 - **Deduplication:** `post_analysis_to_thread` tracks processed incident IDs to prevent duplicate Teams notifications.
